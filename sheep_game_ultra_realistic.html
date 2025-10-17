@@ -1,0 +1,1014 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sheep Counting Game - Ultra Realistic Physics</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: #2d5016;
+            font-family: 'Courier New', monospace;
+            overflow: hidden;
+        }
+        
+        #gameContainer {
+            position: relative;
+            width: 95vmin;
+            height: 70vmin;
+            background: linear-gradient(to bottom, #1a1a2e 0%, #2d4a5c 40%, #5a8f5a 100%);
+            border: 4px solid #333;
+            overflow: hidden;
+            image-rendering: pixelated;
+            image-rendering: -moz-crisp-edges;
+            image-rendering: crisp-edges;
+        }
+        
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            image-rendering: pixelated;
+            image-rendering: -moz-crisp-edges;
+            image-rendering: crisp-edges;
+        }
+        
+        #timer {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background: rgba(0, 0, 0, 0.7);
+            color: #fff;
+            padding: 15px 25px;
+            font-size: 2em;
+            border-radius: 8px;
+            font-weight: bold;
+            z-index: 10;
+        }
+        
+        #endScreen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.9);
+            display: none;
+            justify-content: center;
+            align-items: center;
+            flex-direction: column;
+            z-index: 100;
+        }
+        
+        #endScreen h1 {
+            color: #fff;
+            font-size: 3em;
+            text-align: center;
+            padding: 20px;
+            text-shadow: 3px 3px 6px rgba(0, 0, 0, 0.8);
+        }
+        
+        #endScreen p {
+            color: #aaa;
+            font-size: 1.2em;
+            margin-top: 20px;
+        }
+        
+        .star {
+            position: absolute;
+            width: 3px;
+            height: 3px;
+            background: white;
+            border-radius: 50%;
+            box-shadow: 0 0 4px white;
+            animation: shoot 2.5s linear;
+        }
+        
+        @keyframes shoot {
+            from {
+                transform: translateX(0) translateY(0);
+                opacity: 1;
+            }
+            to {
+                transform: translateX(-400px) translateY(300px);
+                opacity: 0;
+            }
+        }
+        
+        #audioControls {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            z-index: 20;
+        }
+        
+        #audioToggle {
+            background: rgba(0, 0, 0, 0.7);
+            color: #fff;
+            border: none;
+            padding: 10px 15px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 1em;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas"></canvas>
+        <div id="timer">00:00</div>
+        <div id="endScreen">
+            <h1>How many sheep<br>did you count?</h1>
+            <p>(Not including the wolves!)</p>
+        </div>
+        <div id="audioControls">
+            <button id="audioToggle">🔊 Sound On</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const timerDisplay = document.getElementById('timer');
+        const endScreen = document.getElementById('endScreen');
+        const container = document.getElementById('gameContainer');
+        const audioToggle = document.getElementById('audioToggle');
+        
+        const pixelScale = 2;
+        canvas.width = 1200 / pixelScale;
+        canvas.height = 800 / pixelScale;
+        
+        const TOTAL_SHEEP = 283;
+        const WOLF_PERCENTAGE = 0.3;
+        const GAME_DURATION = 180;
+        const INITIAL_SPEED = 2.5;
+        const FINAL_SPEED = 0.9;
+        
+        let startTime = Date.now();
+        let animals = [];
+        let animalSpawnCount = 0;
+        let nextSpawnTime = 0;
+        let soundEnabled = true;
+        
+        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        
+        function createAmbience() {
+            if (!soundEnabled) return;
+            
+            const bufferSize = 2 * audioContext.sampleRate;
+            const noiseBuffer = audioContext.createBuffer(1, bufferSize, audioContext.sampleRate);
+            const output = noiseBuffer.getChannelData(0);
+            
+            for (let i = 0; i < bufferSize; i++) {
+                output[i] = (Math.random() * 2 - 1) * 0.05;
+            }
+            
+            const whiteNoise = audioContext.createBufferSource();
+            whiteNoise.buffer = noiseBuffer;
+            whiteNoise.loop = true;
+            
+            const filter = audioContext.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.value = 400;
+            
+            const gainNode = audioContext.createGain();
+            gainNode.gain.value = 0.1;
+            
+            whiteNoise.connect(filter);
+            filter.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+            
+            whiteNoise.start();
+            return { whiteNoise, gainNode };
+        }
+        
+        const ambience = createAmbience();
+        
+        function playJumpSound() {
+            if (!soundEnabled) return;
+            
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+            
+            oscillator.type = 'sine';
+            oscillator.frequency.setValueAtTime(160, audioContext.currentTime);
+            oscillator.frequency.exponentialRampToValueAtTime(420, audioContext.currentTime + 0.18);
+            
+            gainNode.gain.setValueAtTime(0.15, audioContext.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.18);
+            
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+            
+            oscillator.start(audioContext.currentTime);
+            oscillator.stop(audioContext.currentTime + 0.18);
+        }
+        
+        function playBleatSound() {
+            if (!soundEnabled) return;
+            
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+            
+            oscillator.type = 'sawtooth';
+            oscillator.frequency.setValueAtTime(140, audioContext.currentTime);
+            oscillator.frequency.exponentialRampToValueAtTime(80, audioContext.currentTime + 0.3);
+            
+            gainNode.gain.setValueAtTime(0.12, audioContext.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.3);
+            
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+            
+            oscillator.start(audioContext.currentTime);
+            oscillator.stop(audioContext.currentTime + 0.3);
+        }
+        
+        function playCollisionSound() {
+            if (!soundEnabled) return;
+            
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+            
+            oscillator.type = 'square';
+            oscillator.frequency.setValueAtTime(120, audioContext.currentTime);
+            oscillator.frequency.exponentialRampToValueAtTime(40, audioContext.currentTime + 0.15);
+            
+            gainNode.gain.setValueAtTime(0.1, audioContext.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.15);
+            
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+            
+            oscillator.start(audioContext.currentTime);
+            oscillator.stop(audioContext.currentTime + 0.15);
+        }
+        
+        function playLandingSound() {
+            if (!soundEnabled) return;
+            
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+            
+            oscillator.type = 'triangle';
+            oscillator.frequency.setValueAtTime(200, audioContext.currentTime);
+            oscillator.frequency.exponentialRampToValueAtTime(100, audioContext.currentTime + 0.12);
+            
+            gainNode.gain.setValueAtTime(0.08, audioContext.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.12);
+            
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+            
+            oscillator.start(audioContext.currentTime);
+            oscillator.stop(audioContext.currentTime + 0.12);
+        }
+        
+        audioToggle.addEventListener('click', () => {
+            soundEnabled = !soundEnabled;
+            audioToggle.textContent = soundEnabled ? '🔊 Sound On' : '🔇 Sound Off';
+            
+            if (ambience) {
+                ambience.gainNode.gain.value = soundEnabled ? 0.1 : 0;
+            }
+        });
+        
+        const FENCE_POSTS = [
+            { x: 50, y: 190, width: 6, height: 30, opacity: 0.4 },
+            { x: 120, y: 210, width: 8, height: 40, opacity: 0.5 },
+            { x: 200, y: 235, width: 10, height: 50, opacity: 0.6 },
+            { x: 280, y: 265, width: 12, height: 60, opacity: 0.7 },
+            { x: 360, y: 300, width: 14, height: 70, opacity: 0.8 },
+            { x: 440, y: 340, width: 16, height: 80, opacity: 0.9 },
+            { x: 520, y: 385, width: 18, height: 90, opacity: 1.0 }
+        ];
+        
+        function getFencePositionAtY(targetY) {
+            let post1 = null;
+            let post2 = null;
+            
+            for (let i = 0; i < FENCE_POSTS.length - 1; i++) {
+                if (targetY >= FENCE_POSTS[i].y && targetY <= FENCE_POSTS[i + 1].y) {
+                    post1 = FENCE_POSTS[i];
+                    post2 = FENCE_POSTS[i + 1];
+                    break;
+                }
+            }
+            
+            if (!post1 || !post2) {
+                if (targetY < FENCE_POSTS[0].y) {
+                    return FENCE_POSTS[0].x + FENCE_POSTS[0].width / 2;
+                } else {
+                    return FENCE_POSTS[FENCE_POSTS.length - 1].x + FENCE_POSTS[FENCE_POSTS.length - 1].width / 2;
+                }
+            }
+            
+            const t = (targetY - post1.y) / (post2.y - post1.y);
+            const x1 = post1.x + post1.width / 2;
+            const x2 = post2.x + post2.width / 2;
+            return x1 + (x2 - x1) * t;
+        }
+        
+        function getFenceHeightAtY(targetY) {
+            let post1 = null;
+            let post2 = null;
+            
+            for (let i = 0; i < FENCE_POSTS.length - 1; i++) {
+                if (targetY >= FENCE_POSTS[i].y && targetY <= FENCE_POSTS[i + 1].y) {
+                    post1 = FENCE_POSTS[i];
+                    post2 = FENCE_POSTS[i + 1];
+                    break;
+                }
+            }
+            
+            if (!post1 || !post2) {
+                return FENCE_POSTS[0].height;
+            }
+            
+            const t = (targetY - post1.y) / (post2.y - post1.y);
+            const h1 = post1.height;
+            const h2 = post2.height;
+            return h1 + (h2 - h1) * t;
+        }
+        
+        const DEPTH_LANES = [
+            { z: 0.3, y: 180, scale: 0.35, groundY: 190, opacity: 0.4 },
+            { z: 0.5, y: 220, scale: 0.55, groundY: 235, opacity: 0.6 },
+            { z: 0.75, y: 270, scale: 0.8, groundY: 290, opacity: 0.8 },
+            { z: 1.1, y: 330, scale: 1.15, groundY: 355, opacity: 1.0 },
+            { z: 1.5, y: 400, scale: 1.55, groundY: 430, opacity: 1.0 }
+        ];
+        
+        DEPTH_LANES.forEach(lane => {
+            lane.fenceX = getFencePositionAtY(lane.y);
+            lane.fenceHeight = getFenceHeightAtY(lane.y);
+        });
+        
+        function generateAnimalSequence() {
+            const totalAnimals = Math.round(TOTAL_SHEEP / (1 - WOLF_PERCENTAGE));
+            const sequence = [];
+            
+            for (let i = 0; i < TOTAL_SHEEP; i++) {
+                sequence.push('sheep');
+            }
+            
+            const wolvesNeeded = totalAnimals - TOTAL_SHEEP;
+            for (let i = 0; i < wolvesNeeded; i++) {
+                sequence.push('wolf');
+            }
+            
+            for (let i = sequence.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [sequence[i], sequence[j]] = [sequence[j], sequence[i]];
+            }
+            
+            return sequence;
+        }
+        
+        const animalSequence = generateAnimalSequence();
+        
+        class Animal {
+            constructor(type, spawnTime) {
+                this.type = type;
+                this.x = -100;
+                
+                this.lane = DEPTH_LANES[Math.floor(Math.random() * DEPTH_LANES.length)];
+                this.groundY = this.lane.y;
+                this.depthScale = this.lane.scale;
+                this.opacity = this.lane.opacity;
+                
+                this.y = this.groundY;
+                this.velocityY = 0;
+                this.isJumping = false;
+                this.isStumbling = false;
+                this.stumbleTime = 0;
+                this.isPreparingJump = false;
+                this.preparationTime = 0;
+                
+                // Realistic fence interaction
+                this.fenceX = this.lane.fenceX;
+                this.fenceHeight = this.lane.fenceHeight * 0.8;
+                
+                // Individual animal characteristics
+                this.jumpAbility = this.type === 'sheep' ? 
+                    0.8 + Math.random() * 0.4 : // Sheep are better jumpers
+                    0.5 + Math.random() * 0.3;  // Wolves are less reliable
+                
+                this.agility = 0.7 + Math.random() * 0.6;
+                this.decisionTime = 0.5 + Math.random() * 1.0; // Time to decide to jump
+                
+                // Realistic jump physics
+                this.jumpStartX = 0;
+                this.jumpEndX = 0;
+                this.jumpPeakX = 0;
+                this.calculateJumpPoints();
+                
+                this.hasJumped = false;
+                this.rotation = 0;
+                this.targetRotation = 0;
+                this.baseSpeed = 2.0 + Math.random() * 0.8;
+                this.spawnTime = spawnTime;
+                this.scale = (0.8 + Math.random() * 0.2) * this.depthScale;
+                this.bodyBounce = 0;
+                this.legPhase = [Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI];
+                this.completed = false;
+                this.hasPlayedJumpSound = false;
+                this.hasPlayedBleat = Math.random() < 0.4;
+                
+                // Natural movement
+                this.naturalOffsetY = 0;
+                this.naturalOffsetX = 0;
+                this.movementPattern = Math.random() * Math.PI * 2;
+                this.avoidanceBehavior = Math.random() < 0.75;
+                
+                // Jump state machine
+                this.jumpState = 'ground'; // ground, preparing, ascending, peak, descending, landing
+                this.jumpStartTime = 0;
+                this.jumpDuration = 0;
+                this.jumpHeight = 0;
+                this.takeoffVelocity = 0;
+                this.gravity = 0.8;
+                
+                // Collision detection
+                this.boundingBox = {
+                    width: 40 * this.scale,
+                    height: 35 * this.scale
+                };
+            }
+            
+            calculateJumpPoints() {
+                // Calculate realistic jump distances based on animal ability
+                const baseDistance = this.type === 'sheep' ? 55 : 48;
+                const distanceVariation = baseDistance * this.jumpAbility * this.depthScale;
+                
+                this.jumpStartX = this.fenceX - distanceVariation;
+                this.jumpEndX = this.fenceX + distanceVariation * 0.7; // Landing closer
+                this.jumpPeakX = this.fenceX;
+                
+                // Calculate required jump height to clear fence
+                const fenceClearance = 8 * this.depthScale;
+                this.jumpHeight = this.fenceHeight + fenceClearance;
+            }
+            
+            update(elapsed, deltaTime) {
+                if (elapsed < this.spawnTime || this.completed) return;
+                
+                // Speed progression with individual variation
+                const progress = Math.min((elapsed - this.spawnTime) / (GAME_DURATION * 0.9), 1);
+                const speedCurve = progress * progress;
+                this.baseSpeed = (2.0 + Math.random() * 0.4) + (8.5 - 2.2) * speedCurve;
+                
+                // Natural movement patterns
+                this.movementPattern += deltaTime * 1.5;
+                this.naturalOffsetY = Math.sin(this.movementPattern) * 1.5 * this.depthScale;
+                this.naturalOffsetX = Math.cos(this.movementPattern * 0.6) * 2 * this.depthScale;
+                
+                // Handle stumbling
+                if (this.isStumbling) {
+                    this.stumbleTime += deltaTime;
+                    this.rotation = Math.sin(this.stumbleTime * 12) * 0.25;
+                    this.baseSpeed *= 0.4;
+                    
+                    if (this.stumbleTime > 2.0) {
+                        this.isStumbling = false;
+                        this.rotation = 0;
+                    }
+                }
+                
+                // Movement with natural offset
+                this.x += (this.baseSpeed + this.naturalOffsetX * 0.08) * deltaTime * 60 * this.lane.z;
+                
+                // Fence interaction logic
+                if (!this.hasJumped && !this.isStumbling && this.jumpState === 'ground') {
+                    const distanceToFence = this.fenceX - this.x;
+                    
+                    if (distanceToFence > 0 && distanceToFence < 80 * this.depthScale) {
+                        // Approaching fence - make decision
+                        if (this.avoidanceBehavior && Math.random() < this.jumpAbility) {
+                            if (!this.isPreparingJump && this.x >= this.jumpStartX - 20 * this.depthScale) {
+                                this.startPreparingJump(elapsed);
+                            }
+                        } else {
+                            // Will stumble at fence
+                            if (this.x >= this.fenceX - 8 * this.depthScale && this.x <= this.fenceX + 8 * this.depthScale) {
+                                this.stumble();
+                            }
+                        }
+                    }
+                }
+                
+                // Handle jump preparation
+                if (this.isPreparingJump) {
+                    this.preparationTime += deltaTime;
+                    this.baseSpeed *= 0.7; // Slow down before jump
+                    
+                    if (this.preparationTime >= this.decisionTime && this.x >= this.jumpStartX) {
+                        this.startJump(elapsed);
+                    }
+                }
+                
+                // Update jump physics
+                if (this.jumpState !== 'ground') {
+                    this.updateJumpPhysics(elapsed, deltaTime);
+                }
+                
+                // Walking animation
+                if (this.jumpState === 'ground' && !this.isStumbling) {
+                    const walkSpeed = this.baseSpeed * 0.12 * deltaTime * 60;
+                    this.legPhase.forEach((phase, i) => {
+                        this.legPhase[i] += walkSpeed + (Math.random() - 0.5) * 0.1;
+                    });
+                    
+                    this.bodyBounce = Math.abs(Math.sin(this.legPhase[0])) * 1.2;
+                }
+                
+                // Random bleats
+                if (this.hasPlayedBleat && Math.random() < 0.002) {
+                    playBleatSound();
+                    this.hasPlayedBleat = false;
+                }
+                
+                if (this.x > canvas.width + 100) {
+                    this.completed = true;
+                }
+            }
+            
+            startPreparingJump(elapsed) {
+                this.isPreparingJump = true;
+                this.preparationTime = 0;
+            }
+            
+            startJump(elapsed) {
+                this.isPreparingJump = false;
+                this.jumpState = 'ascending';
+                this.jumpStartTime = elapsed;
+                
+                // Calculate realistic jump physics
+                const jumpDistance = this.jumpEndX - this.jumpStartX;
+                const timeToPeak = Math.sqrt(2 * this.jumpHeight / this.gravity);
+                const totalJumpTime = timeToPeak * 2;
+                
+                this.jumpDuration = totalJumpTime;
+                this.takeoffVelocity = Math.sqrt(2 * this.gravity * this.jumpHeight);
+                
+                if (!this.hasPlayedJumpSound) {
+                    playJumpSound();
+                    this.hasPlayedJumpSound = true;
+                }
+            }
+            
+            updateJumpPhysics(elapsed, deltaTime) {
+                const timeInJump = elapsed - this.jumpStartTime;
+                
+                switch (this.jumpState) {
+                    case 'ascending':
+                        this.velocityY = this.takeoffVelocity - this.gravity * timeInJump;
+                        this.y = this.groundY - (this.takeoffVelocity * timeInJump - 0.5 * this.gravity * timeInJump * timeInJump);
+                        
+                        // Check if reached peak
+                        if (this.velocityY <= 0) {
+                            this.jumpState = 'peak';
+                        }
+                        
+                        // Rotation for takeoff
+                        this.targetRotation = -0.3;
+                        break;
+                        
+                    case 'peak':
+                        // Brief moment at peak
+                        if (timeInJump > this.jumpDuration * 0.5) {
+                            this.jumpState = 'descending';
+                        }
+                        this.targetRotation = 0;
+                        break;
+                        
+                    case 'descending':
+                        this.velocityY = this.takeoffVelocity - this.gravity * timeInJump;
+                        this.y = this.groundY - (this.takeoffVelocity * timeInJump - 0.5 * this.gravity * timeInJump * timeInJump);
+                        
+                        // Check if landed
+                        if (this.y >= this.groundY) {
+                            this.y = this.groundY;
+                            this.jumpState = 'landing';
+                            playLandingSound();
+                        }
+                        
+                        // Rotation for landing preparation
+                        this.targetRotation = 0.2;
+                        break;
+                        
+                    case 'landing':
+                        // Brief landing state
+                        this.velocityY = 0;
+                        this.jumpState = 'ground';
+                        this.hasJumped = true;
+                        this.rotation = 0;
+                        this.targetRotation = 0;
+                        break;
+                }
+                
+                // Apply rotation smoothly
+                this.rotation += (this.targetRotation - this.rotation) * 0.3;
+            }
+            
+            stumble() {
+                if (!this.isStumbling) {
+                    this.isStumbling = true;
+                    this.stumbleTime = 0;
+                    playCollisionSound();
+                    
+                    // Push back and up slightly
+                    this.x -= 6 * this.depthScale;
+                    this.y = this.groundY - 2 * this.depthScale;
+                }
+            }
+            
+            draw(time) {
+                ctx.save();
+                
+                ctx.globalAlpha = this.opacity;
+                
+                const drawX = this.x + this.naturalOffsetX;
+                const drawY = this.y + this.naturalOffsetY - this.bodyBounce;
+                
+                // Enhanced shadow with movement and jump state
+                let shadowSize = 1 - ((this.groundY - this.y) / 120);
+                shadowSize = Math.max(0.3, shadowSize);
+                const shadowOpacity = 0.4 * shadowSize * this.opacity;
+                const shadowOffset = this.naturalOffsetX * 0.4;
+                
+                ctx.fillStyle = `rgba(0, 0, 0, ${shadowOpacity})`;
+                ctx.fillRect(
+                    drawX + 8 * this.scale + shadowOffset, 
+                    this.groundY + 3, 
+                    24 * shadowSize * this.scale, 
+                    8 * shadowSize * this.scale
+                );
+                
+                // Apply transformations
+                ctx.translate(drawX + 20 * this.scale, drawY + 17 * this.scale);
+                ctx.rotate(this.rotation);
+                ctx.scale(this.scale, this.scale);
+                ctx.translate(-(drawX + 20 * this.scale), -(drawY + 17 * this.scale));
+                
+                // Draw legs with realistic positioning
+                const legPositions = [
+                    { x: 5, back: true, offset: 0 },
+                    { x: 15, back: true, offset: Math.PI * 0.5 },
+                    { x: 27, back: false, offset: Math.PI },
+                    { x: 37, back: false, offset: Math.PI * 1.5 }
+                ];
+                
+                // Back legs
+                legPositions.forEach((leg, i) => {
+                    if (leg.back) {
+                        this.drawPixelLeg(drawX + leg.x, drawY + 17, i, time, leg.offset);
+                    }
+                });
+                
+                this.drawPixelBody(drawX, drawY);
+                
+                // Front legs
+                legPositions.forEach((leg, i) => {
+                    if (!leg.back) {
+                        this.drawPixelLeg(drawX + leg.x, drawY + 17, i, time, leg.offset);
+                    }
+                });
+                
+                if (this.type === 'wolf') {
+                    this.drawPixelWolfHead(drawX, drawY);
+                } else {
+                    this.drawPixelSheepHead(drawX, drawY);
+                }
+                
+                // Enhanced tail with realistic movement
+                let tailWag = 0;
+                if (this.isStumbling) {
+                    tailWag = Math.sin(time * 0.008) * 12;
+                } else if (this.jumpState !== 'ground') {
+                    tailWag = Math.sin(time * 0.005 + this.x * 0.008) * 4;
+                } else {
+                    tailWag = Math.sin(time * 0.003 + this.x * 0.005) * 2;
+                }
+                
+                ctx.fillStyle = this.type === 'wolf' ? '#1a1a1a' : '#3a3a52';
+                ctx.fillRect(drawX - 6, drawY + 6, 5, 5);
+                ctx.fillRect(drawX - 6 + tailWag, drawY + 4, 5, 5);
+                
+                // Add jump effects
+                if (this.jumpState === 'ascending' || this.jumpState === 'descending') {
+                    // Dust particles
+                    ctx.fillStyle = 'rgba(200, 180, 140, 0.7)';
+                    for (let i = 0; i < 4; i++) {
+                        const dustX = drawX - 15 + i * 6 + Math.random() * 3;
+                        const dustY = this.groundY + Math.random() * 4;
+                        ctx.fillRect(dustX, dustY, 2, 2);
+                    }
+                }
+                
+                ctx.restore();
+            }
+            
+            drawPixelLeg(x, y, legIndex, time, phaseOffset) {
+                let upperAngle = 0;
+                let lowerAngle = 0;
+                
+                if (this.jumpState === 'ground' && !this.isStumbling) {
+                    // Walking animation
+                    const phase = this.legPhase[legIndex] + phaseOffset;
+                    const swing = Math.sin(phase);
+                    upperAngle = swing * 0.6;
+                    lowerAngle = Math.max(0, -swing) * 0.8;
+                } else if (this.isStumbling) {
+                    // Stumbling animation
+                    upperAngle = Math.sin(time * 0.015 + legIndex) * 1.0;
+                    lowerAngle = Math.cos(time * 0.02 + legIndex) * 1.4;
+                } else {
+                    // Jumping animation - tucked legs
+                    upperAngle = -0.6;
+                    lowerAngle = 1.2;
+                }
+                
+                const upperLength = 11;
+                const lowerLength = 11;
+                
+                ctx.save();
+                ctx.translate(x + 3, y);
+                ctx.rotate(upperAngle);
+                
+                ctx.fillStyle = this.type === 'wolf' ? '#2a2a3a' : '#3a3a52';
+                ctx.fillRect(-3, 0, 6, upperLength);
+                
+                ctx.translate(0, upperLength);
+                ctx.rotate(lowerAngle);
+                
+                ctx.fillStyle = this.type === 'wolf' ? '#2a2a3a' : '#3a3a52';
+                ctx.fillRect(-3, 0, 6, lowerLength);
+                
+                ctx.fillStyle = '#1a1a1a';
+                ctx.fillRect(-4, lowerLength - 1, 8, 5);
+                
+                ctx.restore();
+            }
+            
+            drawPixelBody(baseX, baseY) {
+                const x = baseX + 20;
+                const y = baseY + 12;
+                
+                if (this.type === 'wolf') {
+                    ctx.fillStyle = '#4a4a5c';
+                    ctx.fillRect(x - 27, y - 17, 54, 34);
+                    
+                    ctx.fillStyle = '#5a5a6c';
+                    for (let i = 0; i < 6; i++) {
+                        const angle = (i / 6) * Math.PI * 2;
+                        const fluffX = x + Math.cos(angle) * 15;
+                        const fluffY = y + Math.sin(angle) * 9;
+                        ctx.fillRect(fluffX - 3, fluffY - 3, 6, 6);
+                    }
+                } else {
+                    ctx.fillStyle = '#f4e4c1';
+                    ctx.fillRect(x - 27, y - 17, 54, 34);
+                    
+                    ctx.fillStyle = '#e8d4a8';
+                    for (let i = 0; i < 8; i++) {
+                        const angle = (i / 8) * Math.PI * 2;
+                        const fluffX = x + Math.cos(angle) * 17;
+                        const fluffY = y + Math.sin(angle) * 11;
+                        ctx.fillRect(fluffX - 4, fluffY - 4, 8, 8);
+                    }
+                }
+                
+                ctx.fillStyle = this.type === 'wolf' ? '#6a6a7c' : '#f9edd4';
+                ctx.fillRect(x + 2, y - 7, 15, 10);
+                
+                ctx.fillStyle = this.type === 'wolf' ? '#3a3a4c' : '#e8d4a8';
+                ctx.fillRect(baseX + 37, baseY + 10, 9, 7);
+            }
+            
+            drawPixelSheepHead(baseX, baseY) {
+                const x = baseX + 42;
+                const y = baseY + 5;
+                
+                ctx.fillStyle = '#8b6b5d';
+                ctx.fillRect(x - 11, y - 9, 22, 18);
+                
+                ctx.fillStyle = '#a08070';
+                ctx.fillRect(x + 7, y + 2, 6, 5);
+                
+                ctx.fillStyle = '#6b5b4d';
+                ctx.fillRect(x - 4, y - 14, 4, 7);
+                
+                ctx.fillStyle = '#8b6b5d';
+                ctx.fillRect(x - 3, y - 12, 2, 4);
+                
+                ctx.fillStyle = '#2a2a3a';
+                ctx.fillRect(x + 3, y - 2, 2, 2);
+                
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(x + 3, y - 2, 1, 1);
+                
+                ctx.fillStyle = '#5a4a3d';
+                ctx.fillRect(x + 10, y + 3, 1, 1);
+            }
+            
+            drawPixelWolfHead(baseX, baseY) {
+                const x = baseX + 42;
+                const y = baseY + 5;
+                
+                ctx.fillStyle = '#4a4a5c';
+                ctx.fillRect(x - 12, y - 10, 24, 20);
+                
+                ctx.fillStyle = '#6b5b4d';
+                ctx.fillRect(x + 5, y - 2, 8, 5);
+                ctx.fillRect(x + 5, y - 1, 8, 1);
+                
+                ctx.fillStyle = '#4a4a5c';
+                ctx.fillRect(x - 5, y - 14, 3, 6);
+                ctx.fillRect(x + 2, y - 14, 3, 6);
+                
+                ctx.fillStyle = '#8b6b5d';
+                ctx.fillRect(x - 4, y - 12, 1, 3);
+                ctx.fillRect(x + 3, y - 12, 1, 3);
+                
+                ctx.fillStyle = '#f4d03f';
+                ctx.fillRect(x + 3, y - 3, 3, 4);
+                
+                ctx.fillStyle = '#1a1a1a';
+                ctx.fillRect(x + 3, y - 2, 1, 2);
+                
+                ctx.fillStyle = '#2a2a2a';
+                ctx.fillRect(x + 14, y + 1, 2, 2);
+                
+                ctx.fillStyle = '#fff8dc';
+                ctx.fillRect(x + 11, y + 4, 1, 2);
+                ctx.fillRect(x + 13, y + 3, 1, 2);
+            }
+            
+            isOffScreen() {
+                return this.completed;
+            }
+        }
+        
+        function drawPixelGround() {
+            const horizonY = 160;
+            
+            ctx.fillStyle = '#2a4a2a';
+            ctx.fillRect(0, horizonY, canvas.width, canvas.height - horizonY);
+            
+            ctx.fillStyle = '#3a5a3a';
+            ctx.fillRect(0, horizonY + 40, canvas.width, canvas.height - horizonY - 40);
+            
+            ctx.fillStyle = '#4a7a4a';
+            ctx.fillRect(0, horizonY + 80, canvas.width, canvas.height - horizonY - 80);
+            
+            ctx.fillStyle = '#5a8f5a';
+            ctx.fillRect(0, horizonY + 120, canvas.width, canvas.height - horizonY - 120);
+            
+            ctx.fillStyle = '#6aa06a';
+            ctx.fillRect(0, horizonY + 160, canvas.width, canvas.height - horizonY - 160);
+            
+            ctx.fillStyle = 'rgba(70, 110, 70, 0.5)';
+            for (let i = 0; i < 10; i++) {
+                const y = horizonY + (i * 35);
+                const width = canvas.width * (1 - i * 0.05);
+                const offsetX = (canvas.width - width) / 2;
+                ctx.fillRect(offsetX, y, width, 2 + i);
+            }
+            
+            ctx.fillStyle = 'rgba(70, 110, 70, 0.7)';
+            for (let i = 0; i < 50; i++) {
+                const x = (i * 37) % canvas.width;
+                const y = 180 + (i * 19) % 200;
+                const size = 1 + (y - 180) / 40;
+                ctx.fillRect(x, y, size, size * 2);
+            }
+        }
+        
+        function drawFullDepthFence() {
+            FENCE_POSTS.forEach(post => {
+                ctx.fillStyle = `rgba(90, 74, 61, ${post.opacity})`;
+                ctx.fillRect(post.x, post.y - post.height, post.width, post.height);
+                
+                ctx.fillStyle = `rgba(106, 90, 77, ${post.opacity})`;
+                ctx.fillRect(post.x - 2, post.y - post.height - 3, post.width + 4, 4);
+            });
+            
+            for (let i = 0; i < FENCE_POSTS.length - 1; i++) {
+                const post1 = FENCE_POSTS[i];
+                const post2 = FENCE_POSTS[i + 1];
+                
+                const topRailY1 = post1.y - post1.height + 8;
+                const topRailY2 = post2.y - post2.height + 8;
+                const bottomRailY1 = post1.y - 8;
+                const bottomRailY2 = post2.y - 8;
+                
+                ctx.fillStyle = `rgba(90, 74, 61, ${(post1.opacity + post2.opacity) / 2})`;
+                ctx.beginPath();
+                ctx.moveTo(post1.x + post1.width / 2, topRailY1);
+                ctx.lineTo(post2.x + post2.width / 2, topRailY2);
+                ctx.lineTo(post2.x + post2.width / 2, topRailY2 + 6);
+                ctx.lineTo(post1.x + post1.width / 2, topRailY1 + 6);
+                ctx.closePath();
+                ctx.fill();
+                
+                ctx.beginPath();
+                ctx.moveTo(post1.x + post1.width / 2, bottomRailY1);
+                ctx.lineTo(post2.x + post2.width / 2, bottomRailY2);
+                ctx.lineTo(post2.x + post2.width / 2, bottomRailY2 + 6);
+                ctx.lineTo(post1.x + post1.width / 2, bottomRailY1 + 6);
+                ctx.closePath();
+                ctx.fill();
+            }
+        }
+        
+        function drawPixelStars(time) {
+            for (let i = 0; i < 75; i++) {
+                const x = (i * 137) % canvas.width;
+                const y = (i * 219) % 200;
+                const twinkle = Math.sin(time * 0.002 + i) * 0.5 + 0.5;
+                const size = ((i % 3) + 1) * twinkle;
+                
+                ctx.fillStyle = `rgba(255, 255, 255, ${0.6 + twinkle * 0.4})`;
+                ctx.fillRect(x, y, size, size);
+            }
+        }
+        
+        function spawnShootingStar() {
+            if (Math.random() < 0.008) {
+                const star = document.createElement('div');
+                star.className = 'star';
+                star.style.left = (50 + Math.random() * 50) + '%';
+                star.style.top = (Math.random() * 30) + '%';
+                container.appendChild(star);
+                
+                setTimeout(() => star.remove(), 2500);
+            }
+        }
+        
+        function updateTimer(elapsed) {
+            const minutes = Math.floor(elapsed / 60);
+            const seconds = Math.floor(elapsed % 60);
+            timerDisplay.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+        }
+        
+        function getCurrentSpeed(elapsed) {
+            const progress = Math.min(elapsed / GAME_DURATION, 1);
+            return INITIAL_SPEED + (FINAL_SPEED - INITIAL_SPEED) * progress;
+        }
+        
+        let lastFrameTime = Date.now();
+        
+        function gameLoop() {
+            const currentTime = Date.now();
+            const deltaTime = Math.min((currentTime - lastFrameTime) / 1000, 0.1);
+            lastFrameTime = currentTime;
+            
+            const elapsed = (currentTime - startTime) / 1000;
+            
+            if (elapsed >= GAME_DURATION) {
+                endScreen.style.display = 'flex';
+                return;
+            }
+            
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            drawPixelStars(currentTime);
+            drawPixelGround();
+            drawFullDepthFence();
+            
+            const currentSpeed = getCurrentSpeed(elapsed);
+            if (elapsed >= nextSpawnTime && animalSpawnCount < animalSequence.length) {
+                const animalType = animalSequence[animalSpawnCount];
+                animals.push(new Animal(animalType, elapsed));
+                animalSpawnCount++;
+                nextSpawnTime = elapsed + currentSpeed;
+            }
+            
+            animals.forEach(animal => animal.update(elapsed, deltaTime));
+            animals.sort((a, b) => a.lane.z - b.lane.z);
+            animals.forEach(animal => {
+                animal.draw(currentTime);
+            });
+            
+            animals = animals.filter(animal => !animal.isOffScreen());
+            
+            updateTimer(elapsed);
+            spawnShootingStar();
+            
+            requestAnimationFrame(gameLoop);
+        }
+        
+        gameLoop();
+    </script>
+</body>
+</html>
